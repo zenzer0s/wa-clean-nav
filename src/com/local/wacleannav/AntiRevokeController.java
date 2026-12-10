@@ -95,6 +95,7 @@ final class AntiRevokeController {
                 DexAnchorFinder.ResolvedTargets targets = DexAnchorFinder.resolve(app, apkPath, cl);
                 installMessageRevokeHook(cl, targets);
                 installStatusRevokeHook(cl, targets);
+                installViewOnceHook(cl, targets);
             } catch (Throwable err) {
                 XposedBridge.log(TAG + "Init failed: " + err);
                 XposedBridge.log(err);
@@ -102,6 +103,51 @@ final class AntiRevokeController {
         }, "wacleannav-antirevoke-init");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void installViewOnceHook(ClassLoader cl, DexAnchorFinder.ResolvedTargets targets) {
+        if (targets.viewOnceSetterName == null || targets.viewOnceImplClasses == null
+                || targets.viewOnceImplClasses.isEmpty()) {
+            XposedBridge.log(TAG + "View-Once targets not found (skipping Anti-View-Once)");
+            return;
+        }
+        String[] impls = targets.viewOnceImplClasses.split(",");
+        int hookedCount = 0;
+        for (String clsName : impls) {
+            if (clsName == null || clsName.isEmpty()) continue;
+            try {
+                Class<?> cls = cl.loadClass(clsName);
+                Method setter = cls.getDeclaredMethod(targets.viewOnceSetterName, int.class);
+                setter.setAccessible(true);
+                XposedBridge.hookMethod(setter, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length == 0) return;
+                            int state = (Integer) param.args[0];
+                            if (state != 1) return;
+                            Object fMsg = param.thisObject;
+                            if (fMsg == null) return;
+                            if (sFMessageKeyField == null) {
+                                initFMessageReflection(fMsg.getClass());
+                            }
+                            KeyInfo key = extractKeyInfo(fMsg);
+                            if (key != null && !key.isFromMe) {
+                                param.args[0] = 0;
+                                XposedBridge.log(TAG + "Kept View-Once unopened: msgId=" + key.messageId);
+                            }
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "View-Once hook error: " + t);
+                        }
+                    }
+                });
+                hookedCount++;
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "View-Once hook failed on " + clsName + ": " + t);
+            }
+        }
+        XposedBridge.log(TAG + "Hooked Anti-View-Once (" + targets.viewOnceSetterName
+                + "(int)) on " + hookedCount + "/" + impls.length + " classes");
     }
 
     private static void installMessageRevokeHook(ClassLoader cl, DexAnchorFinder.ResolvedTargets targets) {

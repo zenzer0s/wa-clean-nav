@@ -23,6 +23,10 @@ A lightweight, dependency-free **LSPosed / Vector (Xposed API 82+)** UI module f
   - Uses a built-in pure-Java **DEX anchor scanner** (`DexAnchorFinder`) cached per WhatsApp version — zero native `.so` dependencies, survives WhatsApp updates automatically.
   - Never opens or modifies `msgstore.db` — revoked IDs and timestamps are stored in an isolated private SQLite DB (`wacleannav_revoked.db`).
   - Marks kept messages with an italic `Deleted • ` prefix next to the message timestamp (tap the timestamp to see the exact deletion date/time).
+- **Anti-View-Once:**
+  - Dynamically locates WhatsApp's View-Once state interface (`INSERT_VIEW_ONCE_SQL` anchor) and keeps incoming View-Once photos, videos, and voice notes in unopened state (`0`) so you can reopen them repeatedly.
+- **Allow Screenshots Everywhere:**
+  - Strips `WindowManager.LayoutParams.FLAG_SECURE` (`Window.setFlags` / `addFlags`) and disables `SurfaceView.setSecure(true)` so screenshots and screen recordings work on View-Once media and profile pictures without black frames.
 
 ## Requirements
 

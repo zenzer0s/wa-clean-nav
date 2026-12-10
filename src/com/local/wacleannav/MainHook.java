@@ -122,14 +122,62 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static boolean sLoggedMenu = false;
 
+    private static void hookDisableSecureFlag() {
+        try {
+            final int flagSecure = android.view.WindowManager.LayoutParams.FLAG_SECURE;
+            XposedHelpers.findAndHookMethod(
+                    android.view.Window.class, "setFlags", int.class, int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int flags = (Integer) param.args[0];
+                            int mask = (Integer) param.args[1];
+                            param.args[0] = flags & ~flagSecure;
+                            param.args[1] = mask & ~flagSecure;
+                        }
+                    });
+            XposedHelpers.findAndHookMethod(
+                    android.view.Window.class, "addFlags", int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int flags = (Integer) param.args[0];
+                            int stripped = flags & ~flagSecure;
+                            param.args[0] = stripped;
+                            if (stripped == 0) {
+                                param.setResult(null);
+                            }
+                        }
+                    });
+            XposedHelpers.findAndHookMethod(
+                    android.view.SurfaceView.class, "setSecure", boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(param.args[0])) {
+                                param.args[0] = Boolean.FALSE;
+                            }
+                        }
+                    });
+            XposedBridge.log(TAG + "Hooked screenshot unlock (Window FLAG_SECURE + SurfaceView.setSecure)");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "hookDisableSecureFlag error: " + t);
+        }
+    }
+
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PKG.equals(lpparam.packageName)) {
             return;
         }
-        XposedBridge.log(TAG + "v4 Loaded in " + lpparam.packageName + " (process=" + lpparam.processName + ")");
+        XposedBridge.log(TAG + "v5 Loaded in " + lpparam.packageName + " (process=" + lpparam.processName + ")");
 
-        // 0. Anti-Revoke (runs in main process even on background wakeups before UI opens)
+        // 0a. Allow screenshots everywhere (strip FLAG_SECURE on Window & SurfaceView)
+        if (TARGET_PKG.equals(lpparam.processName)) {
+            hookDisableSecureFlag();
+        }
+
+        // 0b. Anti-Revoke + Anti-View-Once (runs in main process even on background wakeups)
         if (TARGET_PKG.equals(lpparam.processName)) {
             final ClassLoader waClassLoader = lpparam.classLoader;
             final String apkPath = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;

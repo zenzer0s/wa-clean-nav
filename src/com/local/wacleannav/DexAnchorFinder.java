@@ -33,7 +33,7 @@ final class DexAnchorFinder {
 
     private static final String TAG = "[WACleanNav][DexFinder] ";
     private static final String PREFS_NAME = "wacleannav_dex_cache";
-    private static final int CACHE_SCHEMA = 1;
+    private static final int CACHE_SCHEMA = 2;
 
     static final class ResolvedTargets {
         String revokeMsgClass;
@@ -41,6 +41,8 @@ final class DexAnchorFinder {
         String revokeMsgParamDesc; // comma-separated JVM class names or primitive names
         String noneAckClass;
         String revokeStatusClass;
+        String viewOnceSetterName;
+        String viewOnceImplClasses; // comma-separated JVM class names
     }
 
     static ResolvedTargets resolve(Context context, String apkPath, ClassLoader cl) {
@@ -55,10 +57,13 @@ final class DexAnchorFinder {
             cached.revokeMsgParamDesc = prefs.getString("revoke_msg_params", "");
             cached.noneAckClass = prefs.getString("none_ack_class", null);
             cached.revokeStatusClass = prefs.getString("revoke_status_class", null);
+            cached.viewOnceSetterName = prefs.getString("view_once_setter", null);
+            cached.viewOnceImplClasses = prefs.getString("view_once_impls", null);
             XposedBridge.log(TAG + "Loaded cached targets for v" + verCode
                     + ": msg=" + cached.revokeMsgClass + "." + cached.revokeMsgMethod
                     + " noneAck=" + cached.noneAckClass
-                    + " status=" + cached.revokeStatusClass);
+                    + " status=" + cached.revokeStatusClass
+                    + " viewOnce=" + cached.viewOnceSetterName + "[" + cached.viewOnceImplClasses + "]");
             return cached;
         }
 
@@ -69,7 +74,8 @@ final class DexAnchorFinder {
                 + res.revokeMsgClass + "." + res.revokeMsgMethod
                 + " (" + res.revokeMsgParamDesc + ")"
                 + " noneAck=" + res.noneAckClass
-                + " status=" + res.revokeStatusClass);
+                + " status=" + res.revokeStatusClass
+                + " viewOnce=" + res.viewOnceSetterName + "[" + res.viewOnceImplClasses + "]");
 
         if (res.revokeMsgClass != null) {
             prefs.edit()
@@ -80,6 +86,8 @@ final class DexAnchorFinder {
                     .putString("revoke_msg_params", res.revokeMsgParamDesc != null ? res.revokeMsgParamDesc : "")
                     .putString("none_ack_class", res.noneAckClass)
                     .putString("revoke_status_class", res.revokeStatusClass)
+                    .putString("view_once_setter", res.viewOnceSetterName)
+                    .putString("view_once_impls", res.viewOnceImplClasses)
                     .apply();
         }
         return res;
@@ -142,16 +150,19 @@ final class DexAnchorFinder {
                     dexNames.add(n);
                 }
             }
-            // Pass 1: find message revoke method + status revoke class
+            // Pass 1: find message revoke method + status revoke class + ViewOnce interface
+            String viewOnceIfaceDesc = null;
             for (String dexName : dexNames) {
-                if (res.revokeMsgClass != null && res.revokeStatusClass != null) break;
+                if (res.revokeMsgClass != null && res.revokeStatusClass != null && viewOnceIfaceDesc != null) break;
                 byte[] dex = readEntry(zip, dexName);
                 if (dex == null) continue;
                 boolean hasMsg = (res.revokeMsgClass == null)
                         && (containsAscii(dex, "msgstore/revoking/") || containsAscii(dex, "msgstore/edit/revoke"));
                 boolean hasStatus = (res.revokeStatusClass == null)
                         && containsAscii(dex, "RevokeStatusManager/failed");
-                if (!hasMsg && !hasStatus) continue;
+                boolean hasViewOnce = (viewOnceIfaceDesc == null)
+                        && containsAscii(dex, "INSERT_VIEW_ONCE_SQL");
+                if (!hasMsg && !hasStatus && !hasViewOnce) continue;
 
                 DexReader dr = new DexReader(dex);
                 if (hasMsg) {
@@ -172,10 +183,17 @@ final class DexAnchorFinder {
                         res.revokeStatusClass = hit.className;
                     }
                 }
+                if (hasViewOnce) {
+                    String[] voInfo = dr.findViewOnceInterface("INSERT_VIEW_ONCE_SQL", cl);
+                    if (voInfo != null) {
+                        viewOnceIfaceDesc = voInfo[0];
+                        res.viewOnceSetterName = voInfo[1];
+                    }
+                }
             }
 
-            // Pass 2: if revokeMsgMethod returns a non-boolean wrapper (e.g. X.GIw(X.HY5, boolean)),
-            // locate the NoneIncomingAck implementation of its first non-primitive constructor arg.
+            // Pass 2: locate NoneIncomingAck impl AND ViewOnce interface implementations
+            String ackIfaceDesc = null;
             if (res.revokeMsgClass != null) {
                 Method m = loadMethod(cl, res.revokeMsgClass, res.revokeMsgMethod, res.revokeMsgParamDesc);
                 if (m != null) {
@@ -183,27 +201,45 @@ final class DexAnchorFinder {
                     if (ret != boolean.class && ret != Boolean.class && ret != void.class
                             && ret.getConstructors().length > 0) {
                         Class<?>[] ctorParams = ret.getConstructors()[0].getParameterTypes();
-                        String ackIfaceDesc = null;
                         for (Class<?> pt : ctorParams) {
                             if (!pt.isPrimitive() && pt != String.class) {
                                 ackIfaceDesc = "L" + pt.getName().replace('.', '/') + ";";
                                 break;
                             }
                         }
-                        if (ackIfaceDesc != null) {
-                            for (String dexName : dexNames) {
-                                byte[] dex = readEntry(zip, dexName);
-                                if (dex == null) continue;
-                                if (!containsAscii(dex, ackIfaceDesc) || !containsAscii(dex, "None")) continue;
-                                DexReader dr = new DexReader(dex);
-                                String found = dr.findSingletonImplWithToString(ackIfaceDesc, "None", cl);
-                                if (found != null) {
-                                    res.noneAckClass = found;
-                                    break;
-                                }
-                            }
+                    }
+                }
+            }
+
+            if (ackIfaceDesc != null || viewOnceIfaceDesc != null) {
+                List<String> voImpls = new ArrayList<>();
+                for (String dexName : dexNames) {
+                    byte[] dex = readEntry(zip, dexName);
+                    if (dex == null) continue;
+                    boolean checkAck = (ackIfaceDesc != null && res.noneAckClass == null)
+                            && containsAscii(dex, ackIfaceDesc) && containsAscii(dex, "None");
+                    boolean checkVo = (viewOnceIfaceDesc != null)
+                            && containsAscii(dex, viewOnceIfaceDesc);
+                    if (!checkAck && !checkVo) continue;
+
+                    DexReader dr = new DexReader(dex);
+                    if (checkAck) {
+                        String found = dr.findSingletonImplWithToString(ackIfaceDesc, "None", cl);
+                        if (found != null) {
+                            res.noneAckClass = found;
                         }
                     }
+                    if (checkVo) {
+                        dr.collectInterfaceImplementations(viewOnceIfaceDesc, voImpls);
+                    }
+                }
+                if (!voImpls.isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < voImpls.size(); i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append(voImpls.get(i));
+                    }
+                    res.viewOnceImplClasses = sb.toString();
                 }
             }
         } catch (Throwable t) {
@@ -462,6 +498,115 @@ final class DexAnchorFinder {
                 }
             }
             return null;
+        }
+
+        /**
+         * Finds the ViewOnce interface invoked inside the method referencing INSERT_VIEW_ONCE_SQL:
+         * an interface with 2 methods (int getter + void(int) setter). Returns [ifaceDesc, setterName].
+         */
+        String[] findViewOnceInterface(String sqlAnchor, ClassLoader cl) {
+            Set<Integer> targetStrIds = new HashSet<>();
+            for (int i = 0; i < strCnt; i++) {
+                if (getString(i).contains(sqlAnchor)) {
+                    targetStrIds.add(i);
+                }
+            }
+            if (targetStrIds.isEmpty()) return null;
+
+            int[] p = new int[1];
+            for (int c = 0; c < clsCnt; c++) {
+                int cdataOff = buf.getInt(clsOff + c * 32 + 24);
+                if (cdataOff == 0) continue;
+                p[0] = cdataOff;
+                int sf = readUleb128(p);
+                int instF = readUleb128(p);
+                int dm = readUleb128(p);
+                int vm = readUleb128(p);
+                for (int i = 0; i < sf + instF; i++) {
+                    readUleb128(p);
+                    readUleb128(p);
+                }
+                for (int kind = 0; kind < 2; kind++) {
+                    int cnt = (kind == 0) ? dm : vm;
+                    int mid = 0;
+                    for (int m = 0; m < cnt; m++) {
+                        mid += readUleb128(p);
+                        readUleb128(p);
+                        int codeOff = readUleb128(p);
+                        if (codeOff == 0 || !codeUsesAnyString(codeOff, targetStrIds)) continue;
+
+                        // Inspect invoke-* instructions in this method to find the 2-method ViewOnce interface
+                        int insnsSize = buf.getInt(codeOff + 12);
+                        int insnsStart = codeOff + 16;
+                        int i = 0;
+                        while (i < insnsSize) {
+                            int op = dex[insnsStart + i * 2] & 0xFF;
+                            if (((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)) && i + 2 < insnsSize) {
+                                int invokedMid = buf.getShort(insnsStart + (i + 1) * 2) & 0xFFFF;
+                                int mBase = mthOff + invokedMid * 8;
+                                int clsIdx = buf.getShort(mBase) & 0xFFFF;
+                                String desc = getType(clsIdx);
+                                if (desc.startsWith("LX/")) {
+                                    try {
+                                        Class<?> cand = cl.loadClass(descriptorToJavaName(desc));
+                                        if (cand.isInterface()) {
+                                            Method[] methods = cand.getDeclaredMethods();
+                                            if (methods.length == 2) {
+                                                String setter = null;
+                                                boolean hasIntGetter = false;
+                                                for (Method im : methods) {
+                                                    if (im.getParameterTypes().length == 0 && im.getReturnType() == int.class) {
+                                                        hasIntGetter = true;
+                                                    } else if (im.getParameterTypes().length == 1
+                                                            && im.getParameterTypes()[0] == int.class
+                                                            && im.getReturnType() == void.class) {
+                                                        setter = im.getName();
+                                                    }
+                                                }
+                                                if (hasIntGetter && setter != null) {
+                                                    return new String[]{desc, setter};
+                                                }
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                                i += 3;
+                                continue;
+                            }
+                            i++;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        void collectInterfaceImplementations(String ifaceDesc, List<String> outJavaNames) {
+            int ifaceTypeId = -1;
+            for (int i = 0; i < typCnt; i++) {
+                if (ifaceDesc.equals(getType(i))) {
+                    ifaceTypeId = i;
+                    break;
+                }
+            }
+            if (ifaceTypeId < 0) return;
+
+            for (int c = 0; c < clsCnt; c++) {
+                int base = clsOff + c * 32;
+                int ifacesOff = buf.getInt(base + 12);
+                if (ifacesOff == 0) continue;
+                int ifSz = buf.getInt(ifacesOff);
+                for (int i = 0; i < ifSz; i++) {
+                    if ((buf.getShort(ifacesOff + 4 + i * 2) & 0xFFFF) == ifaceTypeId) {
+                        int clsIdx = buf.getInt(base);
+                        String javaName = descriptorToJavaName(getType(clsIdx));
+                        if (!outJavaNames.contains(javaName)) {
+                            outJavaNames.add(javaName);
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
         private boolean codeUsesAnyString(int codeOff, Set<Integer> targetStrIds) {

@@ -18,6 +18,11 @@ A lightweight, dependency-free **LSPosed / Vector (Xposed API 82+)** UI module f
 - **Scroll-Aware Auto-Hide Dock:**
   - Smoothly slides the floating dock out when scrolling down through chats and springs it back in when scrolling up.
   - Automatically hides during in-app Search and chat multi-select (`action_mode_bar`).
+- **Anti-Revoke (Messages & Statuses):**
+  - Blocks incoming **"Delete for everyone"** revokes for messages (including group admin revokes) and statuses in RAM, while letting your own deletes work normally.
+  - Uses a built-in pure-Java **DEX anchor scanner** (`DexAnchorFinder`) cached per WhatsApp version — zero native `.so` dependencies, survives WhatsApp updates automatically.
+  - Never opens or modifies `msgstore.db` — revoked IDs and timestamps are stored in an isolated private SQLite DB (`wacleannav_revoked.db`).
+  - Marks kept messages with an italic `Deleted • ` prefix next to the message timestamp (tap the timestamp to see the exact deletion date/time).
 
 ## Requirements
 

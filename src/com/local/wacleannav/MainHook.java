@@ -127,7 +127,35 @@ public class MainHook implements IXposedHookLoadPackage {
         if (!TARGET_PKG.equals(lpparam.packageName)) {
             return;
         }
-        XposedBridge.log(TAG + "v3 Loaded in " + lpparam.packageName + " (process=" + lpparam.processName + ")");
+        XposedBridge.log(TAG + "v4 Loaded in " + lpparam.packageName + " (process=" + lpparam.processName + ")");
+
+        // 0. Anti-Revoke (runs in main process even on background wakeups before UI opens)
+        if (TARGET_PKG.equals(lpparam.processName)) {
+            final ClassLoader waClassLoader = lpparam.classLoader;
+            final String apkPath = lpparam.appInfo != null ? lpparam.appInfo.sourceDir : null;
+            try {
+                XposedHelpers.findAndHookMethod(
+                        android.app.Instrumentation.class,
+                        "callApplicationOnCreate",
+                        android.app.Application.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                try {
+                                    android.app.Application app = (android.app.Application) param.args[0];
+                                    if (app != null && TARGET_PKG.equals(app.getPackageName())) {
+                                        String src = apkPath != null ? apkPath : app.getApplicationInfo().sourceDir;
+                                        AntiRevokeController.initOnApplicationCreate(app, waClassLoader, src);
+                                    }
+                                } catch (Throwable t) {
+                                    XposedBridge.log(t);
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                XposedBridge.log(t);
+            }
+        }
 
         Class<?> homeCls = XposedHelpers.findClassIfExists("com.whatsapp.home.ui.HomeActivity", lpparam.classLoader);
         if (homeCls == null) {

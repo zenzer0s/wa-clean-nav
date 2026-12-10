@@ -10,4 +10,7 @@ public final class XposedHelpers {
     public static Object callMethod(Object obj, String methodName, Object... args) {
         return null;
     }
+    public static Object getObjectField(Object obj, String fieldName) {
+        return null;
+    }
 }
